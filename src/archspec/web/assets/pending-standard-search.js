@@ -23,7 +23,7 @@
   function currentRetrievalMode(query,sourceId,projectId){
     return readContext?.generation===searchGeneration && readContext.query===query
       &&readContext.sourceId===sourceId && readContext.projectId===projectId
-      &&readContext.retrievalMode==='SEMANTIC' ? 'SEMANTIC' : 'KEYWORD';
+      &&readContext.retrievalMode==='SEMANTIC' ? 'SEMANTIC' : 'AUTO';
   }
   let qaLookupOwner = null;
   const readingTrail = globalThis.ArchSpecReadingTrail?.create();
@@ -197,7 +197,7 @@
       controls.append(other);
     }
     if (!value.primary_indices.length && data.retrieval_options?.local_semantic === true
-        && !["SEMANTIC_ONLY", "EXACT_CLAUSE"].includes(data.method) && !activeDenial()) {
+        && !["HYBRID_RRF_V1", "SEMANTIC_ONLY", "EXACT_CLAUSE"].includes(data.method) && !activeDenial()) {
       const retry = document.createElement("button"); retry.type = "button"; retry.textContent = "按意思再找";
       retry.title = "只在当前范围使用本机模型查找，不联网或调用付费模型。";
       retry.addEventListener("click", async () => {
@@ -233,7 +233,7 @@
     try {
       // 用户主动查阅关联参考，保留项目归属与显式筛选；由后台单独处理关联范围，不借RAW丢失或重套主地域。
       // 只读允许范围内的现有缓存，不重复联网、下载或调用模型。
-      const requestBody = {...lastLookupRequest, lookup_scope:"RELATED"};
+      const requestBody = {...lastLookupRequest, lookup_scope:"RELATED", retrieval_mode:"KEYWORD"};
       const request = () => fetch("/api/official-documents/search", {method:"POST",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(requestBody)});
       let response = await request(), body = await globalThis.ArchSpecHTTP.json(response, "条文检索响应暂不可读取");
@@ -1650,7 +1650,7 @@
     const observed=lookup?.observations && presentation?.lookupObservations(lookup.observations,lookup);
     if(!preserveReader && !restore && lookup?.primary_indices.length===0
       && observed?.source.state==="READABLE" && observed?.candidates.state==="UNCONFIRMED")includeRelated=true;
-    if(data.method === "SEMANTIC_ONLY" && !lookup?.primary_indices.length) includeRelated = true;
+    if(["HYBRID_RRF_V1", "SEMANTIC_ONLY"].includes(data.method) && !lookup?.primary_indices.length) includeRelated = true;
     if(lookup){
       const chosen=includeRelated ? data.results : lookup.primary_indices.map(index=>data.results[index]);
       data={...data,results:chosen,lookupView:lookup};
@@ -1681,6 +1681,7 @@
       ? `检索 ${data.searched_sources} 份正文，找到 ${rawResultSet.results.length} 条。`
       : `${method}，找到 ${rawResultSet.results.length} 条。`;
     if(data.method === "SEMANTIC_ONLY") status.textContent = "按意思找到 "+rawResultSet.results.length+" 条候选，请选择后核对原文。";
+    if(data.method === "HYBRID_RRF_V1") status.textContent += " · 已结合关键词和语义";
     const parallel=parallelSummary(lookup);
     if(parallel)status.textContent=parallel.text;
     renderResultsPage();
@@ -1702,7 +1703,7 @@
     }
   }
 
-  async function submitSearch({notifyOnline = true, preserveResults = false, reuseGeneration = false, reuseQueryFlow = false, onPrepared, publicTitlesReady, ownerCurrent=()=>true, explicitRead=notifyOnline, retrievalMode="KEYWORD"} = {}) {
+  async function submitSearch({notifyOnline = true, preserveResults = false, reuseGeneration = false, reuseQueryFlow = false, onPrepared, publicTitlesReady, ownerCurrent=()=>true, explicitRead=notifyOnline, retrievalMode="AUTO"} = {}) {
     if(!ownerCurrent() || activeDenial() && !explicitRead) return false;
     const query = input.value.trim();
     if (!query) {
@@ -1731,7 +1732,7 @@
       const url = unified ? "/api/official-documents/search" : `/api/official-documents/${encodeURIComponent(sourceId)}/search`;
       // 单本也交给同一问题计划识别明确条号/主题；范围仍由原单本路径绑定，不扩大到全库。
       const requestBody = {query, top_k: unified ? 10 : 5, lookup_context: true, lookup_scope: "PLANNED"};
-      if (retrievalMode === "SEMANTIC") requestBody.retrieval_mode = "SEMANTIC";
+      requestBody.retrieval_mode = retrievalMode;
       // 两个入口只传项目身份，由服务器读取已登记地域；原问题保持不变。
       if (projectId) requestBody.project_id = projectId;
       if (unified) requestBody.ranking_version = retrievalMode === "SEMANTIC" ? "V1" : optimizedRanking ? "V2" : "V1";

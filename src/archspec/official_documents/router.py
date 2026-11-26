@@ -26,15 +26,15 @@ class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     query: str = Field(min_length=1, max_length=500)
     top_k: int = Field(default=5, ge=1, le=20)
-    retrieval_mode: Literal["KEYWORD", "SEMANTIC"] = "KEYWORD"
+    retrieval_mode: Literal["KEYWORD", "SEMANTIC", "AUTO"] = "KEYWORD"
     lookup_context: StrictBool = False
     lookup_scope: Literal["RAW", "PLANNED"] = "RAW"
     project_id: str | None = Field(default=None, min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def planned_lookup_requires_context(self):
-        if self.retrieval_mode == "SEMANTIC" and self.lookup_scope != "PLANNED":
-            raise ValueError("按意思补查须沿当前问题范围查阅")
+        if self.retrieval_mode != "KEYWORD" and self.lookup_scope != "PLANNED":
+            raise ValueError("融合检索或语义检索须沿当前问题范围查阅")
         if self.lookup_scope == "PLANNED" and not self.lookup_context:
             raise ValueError("按问题筛选查阅范围必须开启查阅说明")
         return self
@@ -62,7 +62,7 @@ class UnifiedSearchRequest(BaseModel):
     # 可选来源范围先过滤再排名；旧请求省略时保留整个旧行为。
     project_id: str | None = Field(default=None, min_length=1, max_length=100)
     metadata_filter: SourceMetadataFilter | None = None
-    retrieval_mode: Literal["KEYWORD", "SEMANTIC"] = "KEYWORD"
+    retrieval_mode: Literal["KEYWORD", "SEMANTIC", "AUTO"] = "KEYWORD"
     lookup_context: StrictBool = False
     lookup_scope: Literal["RAW", "PLANNED", "RELATED"] = "RAW"
     source_ids: list[Annotated[str, Field(min_length=1, max_length=100)]] | None = Field(
@@ -71,8 +71,8 @@ class UnifiedSearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def planned_lookup_requires_context(self):
-        if self.retrieval_mode == "SEMANTIC" and self.lookup_scope != "PLANNED":
-            raise ValueError("按意思补查须沿当前问题范围查阅")
+        if self.retrieval_mode != "KEYWORD" and self.lookup_scope != "PLANNED":
+            raise ValueError("融合检索或语义检索须沿当前问题范围查阅")
         if self.lookup_scope in {"PLANNED", "RELATED"} and not self.lookup_context:
             raise ValueError("按问题筛选查阅范围必须开启查阅说明")
         return self
@@ -121,8 +121,8 @@ def search_all(
         if request.ranking_version == "V2" and not quality.status()["quality_gate_passed"]:
             raise HTTPException(409, "搜索检查已过期或未通过，请用原排序或重新运行固定题库检查")
         options = {"ranking_version": request.ranking_version}
-        if request.retrieval_mode == "SEMANTIC":
-            options["retrieval_mode"] = "SEMANTIC"
+        if request.retrieval_mode != "KEYWORD":
+            options["retrieval_mode"] = request.retrieval_mode
         plan = None
         scope = request.metadata_filter
         if request.lookup_scope in {"PLANNED", "RELATED"} or request.project_id:
@@ -152,7 +152,7 @@ def search_all(
                                else plan.legacy_retrieval_query)
             if request.lookup_scope == "PLANNED" and plan.question_plan.explicit_source_scope is not None:
                 options["question_plan"] = plan.question_plan
-        if plan is not None and request.lookup_scope == "PLANNED" and request.retrieval_mode == "KEYWORD":
+        if plan is not None and request.lookup_scope == "PLANNED" and request.retrieval_mode != "SEMANTIC":
             parallel = plan.parallel_queries
             if parallel or plan.question_plan.query_focus is not None:
                 # 与问答/后台流程共用原问绑定的完整条文优先择取。
@@ -225,8 +225,10 @@ def search(
             region = {"city": project.city, "province": project.province} if project else None
             plan = prepare_lookup_plan(request.query, project_region=region, source_ids=[source_id])
             options = {"ranking_version": "V1"}
-            if request.retrieval_mode == "SEMANTIC":
-                options["retrieval_mode"] = "SEMANTIC"
+            if request.retrieval_mode != "KEYWORD":
+                options["retrieval_mode"] = request.retrieval_mode
+            if request.retrieval_mode == "AUTO" and (plan.parallel_queries or plan.question_plan.query_focus):
+                options["lookup_plan"] = plan
             if plan.region is not None:
                 options["metadata_filter"] = SourceMetadataFilter(region=plan.region)
             if plan.question_plan.explicit_source_scope is not None:

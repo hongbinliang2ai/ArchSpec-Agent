@@ -758,7 +758,7 @@ class OfficialDocumentService:
             planned["reading_priority_titles"] = titles
         if lookup_plan is not None:
             from archspec.official_documents.lookup import LookupPlan
-            if (not isinstance(lookup_plan, LookupPlan) or retrieval_mode != "KEYWORD"
+            if (not isinstance(lookup_plan, LookupPlan) or retrieval_mode == "SEMANTIC"
                     or not (len(lookup_plan.parallel_queries) == 0 or 2 <= len(lookup_plan.parallel_queries) <= 4)
                     or not (lookup_plan.retrieval_query == query or not lookup_plan.parallel_queries
                             and lookup_plan.policy.concept_query(lookup_plan.question_plan.conditions) == query)
@@ -784,7 +784,7 @@ class OfficialDocumentService:
                     metadata_filter=None, question_plan=None, retrieval_mode="KEYWORD", lookup_plan=None,
                     reading_priority_titles=()):
         """只读已准备完整正文；下载、OCR、公告发现和正式依据池均不在这里调用。"""
-        from archspec.official_documents.local_semantic import configured as semantic_configured
+        from archspec.official_documents import local_semantic
         from archspec.official_documents.search import search_snapshots
 
         query = query.strip()
@@ -792,7 +792,7 @@ class OfficialDocumentService:
             raise ValueError("问题须为1—500字，结果数量须为1—20")
         if ranking_version not in {"V1", "V2"}:
             raise ValueError("排序版本须为V1或V2")
-        if retrieval_mode not in {"KEYWORD", "SEMANTIC"}:
+        if retrieval_mode not in {"KEYWORD", "SEMANTIC", "AUTO"}:
             raise ValueError("查找方式无效")
         if lookup_plan is not None and lookup_plan.region is not None:
             from archspec.official_documents.metadata_filter import SourceMetadataFilter
@@ -940,12 +940,16 @@ class OfficialDocumentService:
                         merged.append(group[index])
             hits = {"method": "PARALLEL_BM25", "results": merged}
         elif retrieval_mode == "SEMANTIC":
-            from archspec.official_documents.local_semantic import search as semantic_search
-            hits = semantic_search(snapshots, query, top_k, cache_dir=self.cache_dir)
+            hits = local_semantic.search(snapshots, query, top_k, cache_dir=self.cache_dir)
         else:
             selected_plan = {"lookup_plan": lookup_plan} if lookup_plan is not None else {}
             hits = search_snapshots(snapshots, query, top_k, ranking_version=ranking_version,
                                     index_dir=self.cache_dir / "retrieval-index", **selected_plan)
+            if (retrieval_mode == "AUTO" and hits["method"] != "EXACT_CLAUSE"
+                    and snapshots and local_semantic.configured()):
+                # 向量按原问理解，避免关键词规划后的概念词丢失口语表达。
+                semantic_query = lookup_plan.question_plan.search_query if lookup_plan else query
+                hits = local_semantic.fuse(snapshots, semantic_query, hits, top_k, cache_dir=self.cache_dir)
         # 只有真实命中需要完整原页识别详情；排名语料和chunks不裁剪。
         from archspec.official_documents.read_views import IndexedSnapshot
         needed={(row['source_id'],row['snapshot_id']) for row in hits['results']}
@@ -985,7 +989,7 @@ class OfficialDocumentService:
             **({"source_reading_priority": {"method": "PUBLIC_TITLE_HINT_V1",
                  "public_titles": list(reading_priority_titles), "max_sources": MAX_SEARCH_SOURCES,
                  "max_chunks": MAX_SEARCH_CHUNKS}} if reading_priority_titles else {}),
-            "retrieval_options": {"local_semantic": semantic_configured()},
+            "retrieval_options": {"local_semantic": local_semantic.configured()},
             "searched_sources": len(snapshots), "searched_chunks": chunk_count,
             "coverage": coverage,
             "notice": "只查本次可读的已准备正文，不代表规范齐全或已排除全部废止版本。"
