@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from archspec.agent_runs.models import (
@@ -244,6 +244,25 @@ class AgentRunRepository:
         ).all()
         return [_run_record(row) for row in rows]
 
+    def claim_supplement(self, run: AgentRunRecord) -> None:
+        """原子领取等待中的任务，避免重复点击产生两次模型调用。"""
+        result = run.final_result or {}
+        if not result.get("awaiting_supplement"):
+            raise ValueError("当前任务没有等待补充资料")
+        claimed = self.session.execute(
+            update(AgentRunRow)
+            .where(
+                AgentRunRow.id == run.id,
+                AgentRunRow.status == AgentRunStatus.WAITING_HUMAN,
+                AgentRunRow.final_result_json == _json(result),
+            )
+            .values(status=AgentRunStatus.RUNNING)
+        )
+        if claimed.rowcount != 1:
+            self.session.rollback()
+            raise ValueError("当前任务已继续或已结束")
+        self.session.commit()
+
     def save_decision(
         self,
         run_id: str,
@@ -255,6 +274,8 @@ class AgentRunRepository:
         if run is None:
             raise LookupError("Agent 运行不存在")
         final_result = _load(run.final_result_json) or {}
+        if final_result.get("awaiting_supplement"):
+            raise ValueError("请先补充资料，再处理审查结论")
         findings = final_result.get("findings", [])
         if not isinstance(findings, list) or not 0 <= finding_index < len(findings):
             raise ValueError("审查建议编号不存在")

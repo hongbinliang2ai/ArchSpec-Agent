@@ -11,7 +11,7 @@ body,body[data-atmosphere="off"] { background:var(--canvas); color:var(--ink); f
 .workbench-navigation button { box-shadow:none; min-height:42px; padding:9px 19px; background:transparent; color:#44566b; border-radius:12px; }
 .workbench-navigation button:hover { background:#f7f9fc; box-shadow:none; color:var(--green); }
 .workbench-navigation button[aria-pressed="true"] { background:#fff; color:var(--green); box-shadow:0 2px 8px rgba(36,53,72,.08); }
-.workbench-navigation [data-workbench-view="projects"],#show-project-form { display:none !important; }
+body:not([data-workbench-view="projects"]) #show-project-form { display:none; }
 body[data-workbench-view="search"] #workbench-main { padding-top:24px; }
 body[data-workbench-view="search"] .hero { display:block; padding:4px 0 24px; }
 body[data-workbench-view="search"] .hero h1 { color:var(--ink); font-size:30px; font-weight:650; letter-spacing:0; }

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime
 from enum import StrEnum
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,6 +40,7 @@ def _result_view(result, admission, historical):
             except ContentUseDenied:
                 denied.add(document_id)
     for citation in citations:
+        citation.pop("original_page_url", None)
         document_id = citation.get("regulation_document_id")
         if historical:
             citation["is_citable"] = False
@@ -49,6 +51,21 @@ def _result_view(result, admission, historical):
             current = bool(decision["is_citable"] and citation.get("artifact_binding_id") == decision["artifact_binding_id"] and citation.get("manifest_sha256") == decision.get("manifest_sha256"))
             citation["is_citable"] = current
             citation["evidence_mode"] = "AUTHORITATIVE" if current else "CANDIDATE_ONLY"
+            page = citation.get("page_start")
+            if current and type(page) is int and page > 0:
+                # 预览地址来自后端绑定的原件，访问原页时还会重新核对权限和哈希。
+                try:
+                    admission.assert_document_read(document_id, "ORIGINAL_PAGE")
+                except ContentUseDenied:
+                    pass
+                else:
+                    artifact = admission.repository.get_artifact(decision["artifact_binding_id"])
+                    sha256 = artifact.get("file_sha256")
+                    if isinstance(sha256, str) and len(sha256) == 64:
+                        citation["original_page_url"] = (
+                            f"/api/documents/local-references/{quote(document_id, safe='')}"
+                            f"/{quote(sha256, safe='')}/pages/{page}.png"
+                        )
         if document_id in denied:
             citation["text"] = "正文已隐藏：当前使用条件不允许展示"
             citation["is_citable"] = False
@@ -77,6 +94,7 @@ def _result_view(result, admission, historical):
                 finding["statement"] = "分析正文已隐藏"
                 finding["suggested_action"] = "核对资料使用许可后再查看"
                 finding["guard_message"] = "当前资料使用条件不允许显示分析正文"
+        view.pop("awaiting_supplement", None)
         view["content_redacted"] = True
     return view, bool(denied)
 
@@ -172,6 +190,13 @@ class AgentRunCreateRequest(BaseModel):
     goal: str = Field(min_length=1, max_length=500)
     include_project_materials: bool = False
     material_sharing_confirmed: bool = False
+
+
+class AgentRunSupplementRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    supplement: str = Field(min_length=1, max_length=500)
+    sharing_confirmed: bool = False
 
 
 class AgentFindingDecisionRequest(BaseModel):

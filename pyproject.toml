@@ -19,6 +19,9 @@ dependencies = [
     "boto3>=1.40,<2.0",
     "psycopg[binary]>=3.3,<4",
     "certifi>=2024.8.30",
+    "langchain-core>=1.6.10,<2",
+    "langgraph>=1.2.15,<2",
+    "langgraph-checkpoint-sqlite>=3.1.2,<4",
 ]
 
 [dependency-groups]

@@ -773,6 +773,12 @@ function renderCitation(citation) {
   if (citation.source_warning) {
     appendTextElement(box, "p", "source-warning", citation.source_warning);
   }
+  if (citation.original_page_url) {
+    const original = appendTextElement(box, "a", "source-link", "查看 PDF 原页");
+    original.href = citation.original_page_url;
+    original.target = "_blank";
+    original.rel = "noopener noreferrer";
+  }
   if (citation.source_url) {
     const link = appendTextElement(box, "a", "source-link", "查看记录的来源页面");
     link.href = citation.source_url;
@@ -839,7 +845,7 @@ function renderFinding(run, finding, index, decisionByIndex) {
   decisionBox.className = "agent-decisions";
   if (existing) {
     appendTextElement(decisionBox, "strong", "agent-decision-saved", `人工判断：${decisionLabel(existing.decision)}`);
-  } else if (run.status === "WAITING_HUMAN") {
+  } else if (run.status === "WAITING_HUMAN" && !run.final_result?.awaiting_supplement) {
     [
       ["ACCEPTED", "采纳"],
       ["REJECTED", "驳回"],
@@ -878,7 +884,9 @@ function renderAgentDetail(detail) {
   agentOutput.classList.remove("hidden");
   const heading = document.createElement("div");
   heading.className = "agent-result-heading";
-  appendTextElement(heading, "div", "agent-result-status", agentRunStatusLabel(run.status));
+  const waitingForDetails = run.status === "WAITING_HUMAN" && run.final_result?.awaiting_supplement;
+  appendTextElement(heading, "div", "agent-result-status", waitingForDetails
+    ? "等待补充图纸或现场信息" : agentRunStatusLabel(run.status));
   appendTextElement(heading, "span", "", `运行于 ${formatDate(run.started_at || run.created_at)}`);
   agentOutput.append(heading);
 
@@ -911,6 +919,7 @@ function renderAgentDetail(detail) {
   findings.className = "agent-findings";
   result.findings.forEach((finding, index) => findings.append(renderFinding(run, finding, index, decisionByIndex)));
   agentOutput.append(findings);
+  if (waitingForDetails) agentOutput.append(renderAgentSupplement(run));
 
   if ((result.limitations || []).length > 0) {
     const limitations = document.createElement("section");
@@ -929,6 +938,64 @@ function renderAgentDetail(detail) {
   );
   agentOutput.append(renderAgentSteps(steps));
   agentOutput.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function renderAgentSupplement(run) {
+  const form = document.createElement("form");
+  form.className = "agent-form";
+  form.id = "agent-supplement-form";
+  const label = appendTextElement(form, "label", "field", "补充图纸或现场信息");
+  const details = document.createElement("textarea");
+  details.placeholder = "例如：图 A-01，第 3 页，标注净宽为 1.2 米";
+  details.required = true;
+  details.maxLength = 500;
+  details.rows = 3;
+  label.append(details);
+  const consentLabel = document.createElement("label");
+  consentLabel.className = "consent-card";
+  const consent = document.createElement("input");
+  consent.type = "checkbox";
+  consent.required = true;
+  consentLabel.append(consent);
+  appendTextElement(consentLabel, "span", "", "允许将本次补充文字发送给 DeepSeek");
+  form.append(consentLabel);
+  const button = appendTextElement(form, "button", "primary-button", "补充并继续审查");
+  button.type = "submit";
+  const notice = appendTextElement(form, "p", "inline-status", "");
+  notice.setAttribute("role", "status");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const isCurrent = projectOperationIsCurrent(run.project_id);
+    if (!isCurrent() || button.disabled) return;
+    button.disabled = true;
+    notice.textContent = "正在继续原审查任务……";
+    const projectPath = `/api/projects/${encodeURIComponent(run.project_id)}`;
+    const runPath = `${projectPath}/agent-runs/${encodeURIComponent(run.id)}`;
+    try {
+      const detail = await request(`${runPath}/resume`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          supplement: details.value.trim(),
+          sharing_confirmed: consent.checked,
+        }),
+      });
+      if (!isCurrent() || !form.isConnected) return;
+      if (detail.run.id !== run.id || detail.run.project_id !== run.project_id) {
+        throw new Error("返回的分析记录与原任务不一致。");
+      }
+      renderAgentDetail(detail);
+      agentStatus.textContent = detail.run.status === "FAILED"
+        ? "本次续跑没有完成，请查看失败原因。"
+        : "已继续原审查任务，请核对更新后的草稿。";
+      await loadAgentRuns(run.project_id);
+    } catch (error) {
+      if (isCurrent()) notice.textContent = `继续审查失败：${agentErrorMessage(error)}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return form;
 }
 
 async function showAgentRun(runId) {
@@ -1011,7 +1078,9 @@ async function startAgentRun(event) {
     if (!isCurrent()) return;
     agentStatus.textContent = detail.run.status === "FAILED"
       ? "本次分析没有完成，请查看失败原因后重试。"
-      : "AI 草稿已生成。请逐条选择采纳、驳回或待复核。";
+      : detail.run.final_result?.awaiting_supplement
+        ? "请补充图纸编号、尺寸或现场条件。"
+        : "AI 草稿已生成。请逐条选择采纳、驳回或待复核。";
   } catch (error) {
     if (isCurrent()) agentStatus.textContent = `分析失败：${agentErrorMessage(error)}`;
   } finally {
@@ -1109,6 +1178,14 @@ document.querySelectorAll(".query-examples button").forEach((button) => {
 
 // 精简工作台默认不关联项目；已有项目和会话记录保留，不自动带入本次查询。
 const initialProjectSelection = Promise.resolve(true);
+let projectListRequest;
+document.querySelector('[data-workbench-view="projects"]').addEventListener("click", () => {
+  if (projectListRequest) return;
+  projectListRequest = loadProjects().catch((error) => {
+    searchStatus.textContent = `项目列表读取失败：${error.message}`;
+    projectListRequest = null;
+  });
+});
 globalThis.ArchspecProjectSelectionReady = initialProjectSelection.then(ready => ready !== false, () => false);
 Promise.all([initialProjectSelection, loadReviews(), loadAgentStatus()]).catch((error) => {
   searchStatus.textContent = `页面数据读取失败：${error.message}`;

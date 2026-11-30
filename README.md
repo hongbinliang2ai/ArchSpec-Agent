@@ -41,6 +41,12 @@ Mac 如果提示无法打开脚本，请在文件上点右键，选择“打开�
 
 获取或管理 Key 请访问 [DeepSeek 开放平台](https://platform.deepseek.com/)。完整配置、更新和故障排查见[本机使用说明](docs/本机使用.md)。
 
+## 项目审查
+
+打开「项目审查」，选择或新建项目，然后在「更多项目工具」里打开「AI 辅助分析」。如果草稿要求补充图纸或现场信息，填写图号、页码和相关尺寸，确认发送后可继续原任务。关闭工作台后重新打开同一项目，从最近运行记录也能继续等待中的审查。
+
+审查通过 LangChain 模型接口绑定工具，通过 LangGraph 管理调用、暂停和恢复。默认模型为 DeepSeek，审查进度保存在本机 SQLite，恢复时会重新核对已有资料的使用许可。
+
 ## 技术栈
 
-Python · FastAPI · SQLite · PyMuPDF · RapidOCR · BM25 · BGE-small · RRF · 原生 HTML/CSS/JavaScript
+Python · FastAPI · LangChain · LangGraph · SQLite · PyMuPDF · RapidOCR · BM25 · BGE-small · RRF · 原生 HTML/CSS/JavaScript

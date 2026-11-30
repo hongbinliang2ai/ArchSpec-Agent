@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from archspec.agent_runs.guard import CitationGuard
+from archspec.agent_runs.langchain_model import DeepSeekLangChainModel, LangChainGateway
 from archspec.agent_runs.llm import DeepSeekChatGateway
 from archspec.agent_runs.models import AgentRunDetail
 from archspec.agent_runs.orchestrator import AgentOrchestrator
@@ -15,6 +16,7 @@ from archspec.agent_runs.schemas import (
     AgentRunCreateRequest,
     AgentRunDetailResponse,
     AgentRunResponse,
+    AgentRunSupplementRequest,
     AgentStatusResponse,
 )
 from archspec.agent_runs.tools import AgentToolRegistry
@@ -56,15 +58,16 @@ def get_agent_orchestrator(
     )
     from archspec.persistence.runtime_bindings import current_runtime
     selected = current_runtime()
-    options = ({"max_tokens": 1024, "thinking_disabled": True, "trust_env": False}
+    options = ({"max_tokens": 1024, "trust_env": False}
                if selected is not None else {})
     gateway = DeepSeekChatGateway(api_key, base_url=settings.deepseek_base_url,
-        model=settings.deepseek_model, timeout_seconds=settings.deepseek_timeout_seconds, **options)
+        model=settings.deepseek_model, timeout_seconds=settings.deepseek_timeout_seconds,
+        json_output=True, thinking_disabled=True, **options)
     if selected is not None:
         gateway = selected.wrap_gateway(gateway)
     return AgentOrchestrator(
         AgentRunRepository(session),
-        gateway,
+        LangChainGateway(DeepSeekLangChainModel(gateway), settings.deepseek_model),
         AgentToolRegistry(
             projects,
             documents,
@@ -75,6 +78,7 @@ def get_agent_orchestrator(
         max_steps=settings.agent_max_steps,
         max_tool_calls=settings.agent_max_tool_calls,
         max_material_characters=settings.agent_max_material_characters,
+        checkpoint_path=settings.data_dir / "agent-checkpoints" / "audit.sqlite",
     )
 
 
@@ -143,6 +147,30 @@ def get_agent_run(
     if detail is None:
         raise HTTPException(status_code=404, detail="Agent 运行不存在")
     return AgentRunDetailResponse.from_record(detail, admission=LegacyAdmissionAdapter(repository.session))
+
+
+@router.post(
+    "/api/projects/{project_id}/agent-runs/{run_id}/resume",
+    response_model=AgentRunDetailResponse,
+)
+def resume_agent_run(
+    project_id: str,
+    run_id: str,
+    request: AgentRunSupplementRequest,
+    orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
+) -> AgentRunDetailResponse:
+    run = orchestrator.repository.get(run_id)
+    if run is None or run.project_id != project_id:
+        raise HTTPException(status_code=404, detail="当前项目没有这条审查记录")
+    if not request.sharing_confirmed:
+        raise HTTPException(status_code=422, detail="请确认将本次补充内容发送给 DeepSeek")
+    try:
+        detail = orchestrator.resume(run_id, request.supplement)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return AgentRunDetailResponse.from_record(
+        detail, admission=LegacyAdmissionAdapter(orchestrator.repository.session), historical=False,
+    )
 
 
 @router.post(
