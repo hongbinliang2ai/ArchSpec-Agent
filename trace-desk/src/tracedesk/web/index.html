@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>TraceDesk · 故障排查工作台</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" aria-label="TraceDesk 首页">TraceDesk</a>
+    <span id="model" class="mode">正在连接</span>
+  </header>
+  <main>
+    <aside aria-labelledby="case-heading">
+      <h2 id="case-heading">演示告警</h2>
+      <div id="cases"></div>
+    </aside>
+    <article class="workspace">
+      <h1>故障排查工作台</h1>
+      <form id="investigation">
+        <label for="question">你要排查什么？</label>
+        <textarea id="question" required maxlength="500" rows="3"></textarea>
+        <div class="actions">
+          <button id="run" class="primary" type="submit" disabled>开始排查</button>
+          <button id="new" type="button">新建调查</button>
+          <span id="status" role="status"></span>
+        </div>
+      </form>
+      <div id="result" hidden>
+        <section class="finding" aria-labelledby="verdict">
+          <h2 id="verdict"></h2>
+          <p id="summary"></p>
+          <p id="next"></p>
+          <ol id="sources" aria-label="判断依据"></ol>
+        </section>
+        <section aria-labelledby="timeline-title">
+          <h2 id="timeline-title">证据时间线</h2>
+          <ol id="timeline" class="timeline"></ol>
+        </section>
+        <section aria-labelledby="workers-title">
+          <h2 id="workers-title">Agent 执行记录</h2>
+          <ul id="workers" class="workers"></ul>
+        </section>
+        <section id="prior" aria-labelledby="prior-title" hidden>
+          <h2 id="prior-title">历史故障参考</h2>
+          <p id="prior-detail"></p>
+        </section>
+        <form id="memory" hidden>
+          <label for="note">人工复核备注</label>
+          <textarea id="note" required maxlength="300" rows="2" placeholder="例如：已核对该版本的序列化提交，确认问题来自字段兼容。"></textarea>
+          <button type="submit">确认并记住这次故障</button>
+          <span id="save-status" role="status"></span>
+        </form>
+      </div>
+    </article>
+  </main>
+</body>
+</html>
