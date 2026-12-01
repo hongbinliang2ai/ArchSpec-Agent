@@ -1,8 +1,13 @@
-"""独立的只读 MCP 服务，用 stdio 提供合成日志、指标和发布记录。"""
+"""独立 MCP 进程，按当前工作区读取只读证据。"""
+
+import os
+from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import BaseModel
 
 from tracedesk.domain import CaseId, Evidence, Role
+from tracedesk.snapshots import SnapshotStore, summarize
 
 LOGS = {
     "checkout-502": ("10:08 checkout-api v1.9.2 出现序列化失败，日志包含 schema mismatch。",
@@ -38,28 +43,37 @@ RELEASES = {
 server = FastMCP("tracedesk-observability")
 
 
-def _evidence(case_id: CaseId, role: Role, rows: dict) -> Evidence:
+class ProbeResult(BaseModel):
+    evidence: Evidence | None
+
+
+def _evidence(case_id: CaseId, owner: str, role: Role, rows: dict) -> ProbeResult:
+    if case_id.startswith("obs-"):
+        store = SnapshotStore(Path(os.environ["TRACEDESK_EVIDENCE_DB"]))
+        snapshot = store.get(owner, case_id)
+        return ProbeResult(evidence=summarize(case_id, role, snapshot) if snapshot else None)
     text, minute, facts = rows[case_id]
-    return Evidence(case_id=case_id, role=role, source_id=f"{role.upper()}-{case_id}",
-                    minute=minute, text=text, facts=facts)
+    return ProbeResult(evidence=Evidence(case_id=case_id, role=role,
+                                        source_id=f"{role.upper()}-{case_id}",
+                                        minute=minute, text=text, facts=facts))
 
 
 @server.tool()
-def read_logs(case_id: CaseId) -> Evidence:
+def read_logs(case_id: CaseId, owner: str) -> ProbeResult:
     """读取当前告警窗口内的应用错误日志。"""
-    return _evidence(case_id, "logs", LOGS)
+    return _evidence(case_id, owner, "logs", LOGS)
 
 
 @server.tool()
-def read_metrics(case_id: CaseId) -> Evidence:
+def read_metrics(case_id: CaseId, owner: str) -> ProbeResult:
     """读取当前告警窗口内的服务指标及采集状态。"""
-    return _evidence(case_id, "metrics", METRICS)
+    return _evidence(case_id, owner, "metrics", METRICS)
 
 
 @server.tool()
-def read_deployments(case_id: CaseId) -> Evidence:
+def read_deployments(case_id: CaseId, owner: str) -> ProbeResult:
     """读取当前告警窗口内的发布和版本记录。"""
-    return _evidence(case_id, "deployments", RELEASES)
+    return _evidence(case_id, owner, "deployments", RELEASES)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 """从当前工具结果形成候选判断和可核对的依据。"""
 
 from dataclasses import dataclass
+from datetime import datetime
+from math import isclose
 
 
 @dataclass(frozen=True)
@@ -12,6 +14,13 @@ class Diagnosis:
     supporting_sources: list[str]
 
 
+def minutes_after(event: dict, previous: dict) -> float:
+    if event.get("observed_at") and previous.get("observed_at"):
+        return (datetime.fromisoformat(event["observed_at"])
+                - datetime.fromisoformat(previous["observed_at"])).total_seconds() / 60
+    return event["minute"] - previous["minute"]
+
+
 def diagnose(evidence: list[dict]) -> Diagnosis:
     by_role = {item["role"]: item for item in evidence}
     log = by_role.get("logs", {})
@@ -20,19 +29,26 @@ def diagnose(evidence: list[dict]) -> Diagnosis:
     error = log.get("facts", {}).get("error")
     measured = metrics.get("facts", {})
     release = deploy.get("facts", {})
+    surge = False
+    if measured.get("metric") == "http_5xx":
+        increase = measured["after"] - measured["before"]
+        surge = increase > 0.05 or isclose(increase, 0.05, abs_tol=1e-12)
 
     if (
         error == "schema_mismatch"
-        and measured.get("metric") == "http_5xx"
-        and measured["after"] > measured["before"]
+        and surge
+        and abs(minutes_after(log, metrics)) <= 5
         and release.get("change") == "deploy"
         and release["version"] == log["facts"].get("version")
-        and 0 <= metrics["minute"] - deploy["minute"] <= 15
-        and 0 <= log["minute"] - deploy["minute"] <= 15
+        and 0 <= minutes_after(metrics, deploy) <= 15
+        and 0 <= minutes_after(log, deploy) <= 15
     ):
+        elapsed_minutes = minutes_after(metrics, deploy)
+        elapsed = (f"{elapsed_minutes * 60:.1f} 秒" if elapsed_minutes < 1
+                   else f"{elapsed_minutes:.1f} 分钟")
         return Diagnosis(
             "release_regression", "优先排查发布回归",
-            f"发布后 {metrics['minute'] - deploy['minute']} 分钟错误率上升，"
+            f"发布后 {elapsed} 观察到错误率上升，"
             "日志报告的版本与发布记录一致，并出现结构兼容异常。",
             "先核对该版本的序列化变更与请求契约。需要回退时走人工审批。",
             [deploy["source_id"], metrics["source_id"], log["source_id"]],
@@ -41,7 +57,7 @@ def diagnose(evidence: list[dict]) -> Diagnosis:
         error == "db_pool_timeout"
         and measured.get("metric") == "db_pool"
         and measured["occupancy"] >= 0.95
-        and abs(log["minute"] - metrics["minute"]) <= 5
+        and abs(minutes_after(log, metrics)) <= 5
     ):
         return Diagnosis(
             "pool_pressure", "优先排查数据库连接池",
@@ -51,8 +67,8 @@ def diagnose(evidence: list[dict]) -> Diagnosis:
         )
     if (
         error == "upstream_timeout"
-        and measured.get("metric") == "http_5xx"
-        and measured["after"] > measured["before"]
+        and surge
+        and abs(minutes_after(log, metrics)) <= 5
         and release.get("change") == "none"
     ):
         return Diagnosis(

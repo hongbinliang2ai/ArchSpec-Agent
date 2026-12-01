@@ -1,6 +1,6 @@
 # TraceDesk 后端故障排查
 
-输入一条告警，查看哪些 Agent 参与排查、取回了哪些证据，以及为什么建议先检查某个模块。项目自带 4 个合成告警。演示模式使用本地的规则模型模拟工具调用，MCP、LangGraph 和 SQLite 均实际运行。
+输入一条告警，查看哪些 Agent 参与排查、取回了哪些证据，以及为什么建议先检查某个模块。你可以导入日志、HTTP 指标和发布记录组成的证据包，也可以从内置告警开始。演示模式使用本地的规则模型模拟工具调用，MCP、LangGraph 和 SQLite 均实际运行。
 
 ## 跑一次排查
 
@@ -15,13 +15,27 @@ uv run tracedesk
 
 使用「结算接口监控缺失」检查证据不足时的行为。输入「只查日志」可以查看单路分流。表里的工况和数据都是演示材料。
 
+## 采集并重放一次本机故障
+
+启动工作台后，在另一个终端执行：
+
+```bash
+uv run python scripts/capture_local_incident.py > local-incident.json
+```
+
+脚本启动只监听本机的结算接口，在启用故障版本前后各发出 12 次真实 HTTP 请求，采集状态码、错误日志和版本切换事件。回到工作台，用「导入证据包」选择文件，然后点击「开始排查」。结果会标出支持判断的证据编号和原始记录编号。使用「导出本轮证据包」保存可重放的输入。
+
+你也可以把已有观测数据转成相同 JSON 结构，通过界面或 `POST /api/snapshots` 导入。每包包含一个服务、一段最长两小时的观察窗、一个告警时间，以及 `logs`、`samples` 和 `releases`。时间需要含时区。字段字典和示例可从采集输出查看，接口说明也可参考 [本机 API](http://127.0.0.1:8097/docs)。
+
+证据包按规范化后的 SHA-256 固定，同一工作区重复导入等价的包会复用同一个编号。三路 MCP 工具从数据库按工作区和编号读取。发布记录中空数组代表已查询且无发布，null 代表该来源缺失。错误率用两段各自的错误数除以请求数，任一段不足 10 次则缺少可用趋势。达到 5 个百分点后，再检查日志与指标的时间差、版本是否吻合及是否先发布后异常。
+
 ## 看代码
 
 | 代码 | 职责 |
 |---|---|
 | [flow.py](src/tracedesk/flow.py) | 调度 Agent 输出角色名单。LangGraph 并行运行选中的专业 Agent，再汇总。 |
 | [roles.py](src/tracedesk/roles.py)、[tools.py](src/tracedesk/tools.py) | 为每个角色分配工具。后端绑定告警编号，校验返回证据的来源。 |
-| [mcp_server.py](src/tracedesk/mcp_server.py) | 独立 MCP 子进程通过 stdio 提供只读日志、指标和发布记录。 |
+| [mcp_server.py](src/tracedesk/mcp_server.py)、[snapshots.py](src/tracedesk/snapshots.py) | MCP 子进程读取经范围校验的证据包，并返回可追溯的观测结果。 |
 | [diagnosis.py](src/tracedesk/diagnosis.py) | 根据时间、版本和信号规则输出优先排查方向，带上证据编号。 |
 | [memory.py](src/tracedesk/memory.py) | 通过浏览器工作区、服务和告警类型查找人工确认的历史案例。 |
 | [api.py](src/tracedesk/api.py) | FastAPI 接口、工具发现、SQLite 检查点与历史确认入口。 |
@@ -34,10 +48,17 @@ uv run tracedesk
 
 ```bash
 uv run pytest -q
-uv run python scripts/evaluate.py
+uv run python scripts/evaluate_snapshots.py
 ```
 
-对同一组 4 个合成告警，固定演示模型和判断规则，对照只查日志和三路调查。3 个证据完整案例中，符合预期且有证据支持的判断从 0/3 到 3/3。1 个指标缺失案例在两种模式下都给出证据不足。这个对照衡量证据覆盖，模型能力需要用真实模型和独立案例另测。
+同一组 20 个标注合成告警中，基线使用「告警前 15 分钟有发布就优先怀疑发布」，否则提示证据不足。三路方案通过导入 API、真实 MCP stdio 调用及 LangGraph，核对日志、指标和发布。报告列出每条告警的人工预期、两种输出、证据编号和快照摘要。
+
+| 指标 | 仅看近期发布 | 三路证据关联 |
+|---|---:|---:|
+| 排查方向与标注一致 | 8 / 20 | 20 / 20 |
+| 非发布回归案例误指向发布 | 7 / 14 | 0 / 14 |
+
+这些是固定合成用例的回放结果，路由用演示模型。覆盖发布回归、上游超时、跨日、版本冲突、发布晚于告警和采样不足。生产环境结论需要独立样本。
 
 ## 切换到 DeepSeek
 

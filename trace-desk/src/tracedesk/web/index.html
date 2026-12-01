@@ -15,8 +15,14 @@
   </header>
   <main>
     <aside aria-labelledby="case-heading">
-      <h2 id="case-heading">演示告警</h2>
+      <h2 id="case-heading">告警列表</h2>
       <div id="cases"></div>
+      <form id="import">
+        <label for="snapshot-file">导入证据包</label>
+        <input id="snapshot-file" type="file" accept=".json,application/json" required>
+        <button id="import-button" type="submit">导入 JSON</button>
+        <span id="import-status" role="status"></span>
+      </form>
     </aside>
     <article class="workspace">
       <h1>故障排查工作台</h1>
@@ -38,6 +44,7 @@
         </section>
         <section aria-labelledby="timeline-title">
           <h2 id="timeline-title">证据时间线</h2>
+          <a id="export-snapshot" hidden download="tracedesk-snapshot.json">导出本轮证据包</a>
           <ol id="timeline" class="timeline"></ol>
         </section>
         <section aria-labelledby="workers-title">

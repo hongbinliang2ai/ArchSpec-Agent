@@ -13,7 +13,7 @@ from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 
 from tracedesk.diagnosis import diagnose
-from tracedesk.domain import CASES, CaseId, Role
+from tracedesk.domain import CaseId, Role
 from tracedesk.models import Dispatch
 from tracedesk.roles import ROLES, filter_tools
 from tracedesk.tools import bind_scoped_tools
@@ -35,6 +35,8 @@ class State(TypedDict, total=False):
     run_id: str
     case_id: CaseId
     question: str
+    owner: str
+    case_metadata: dict
     previous_questions: list[str]
     roles: list[Role]
     routing_fallback: bool
@@ -60,7 +62,7 @@ def build_graph(model: BaseChatModel, registry: dict[str, BaseTool], checkpointe
                 ),
                 HumanMessage(json.dumps({
                     "question": state["question"],
-                    "service": CASES[state["case_id"]]["service"],
+                    "service": state["case_metadata"]["service"],
                     "previous_questions": recent[:-1],
                 }, ensure_ascii=False)),
             ]), timeout=12)
@@ -83,7 +85,7 @@ def build_graph(model: BaseChatModel, registry: dict[str, BaseTool], checkpointe
             call_count = 0
             error = None
             try:
-                tools = filter_tools(bind_scoped_tools(registry, state["case_id"]), config.tools)
+                tools = filter_tools(bind_scoped_tools(registry, state["case_id"], state["owner"]), config.tools)
                 agent = create_agent(model=model, tools=tools, system_prompt=config.system_prompt, name=role)
                 result = await asyncio.wait_for(
                     agent.ainvoke({"messages": [HumanMessage(state["question"])]},
@@ -95,7 +97,7 @@ def build_graph(model: BaseChatModel, registry: dict[str, BaseTool], checkpointe
                 unique = {}
                 for message in tool_messages:
                     item = message.artifact
-                    if message.status == "success" and isinstance(item, dict) and item["role"] == role:
+                    if message.status == "success" and isinstance(item, dict) and item.get("role") == role:
                         unique[item["source_id"]] = item
                 evidence = list(unique.values())
                 if not evidence:
@@ -113,7 +115,7 @@ def build_graph(model: BaseChatModel, registry: dict[str, BaseTool], checkpointe
     def assemble(state: State) -> State:
         evidence = sorted(
             (item for worker in state["results"] or [] for item in worker["evidence"]),
-            key=lambda item: (item["minute"], item["source_id"]),
+            key=lambda item: (item.get("observed_at") or f"{item['minute']:04}", item["source_id"]),
         )
         return {"timeline": evidence, "diagnosis": asdict(diagnose(evidence))}
 

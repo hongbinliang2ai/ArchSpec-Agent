@@ -1,11 +1,11 @@
 """演示告警的界面信息与证据数据格式。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 Role = Literal["logs", "metrics", "deployments"]
-CaseId = Literal["checkout-502", "checkout-followup", "inventory-latency", "checkout-gap"]
+CaseId = Annotated[str, Field(pattern=r"^(checkout-502|checkout-followup|inventory-latency|checkout-gap|obs-[0-9a-f]{64})$")]
 
 CASES = {
     "checkout-502": {"service": "checkout-api", "signal": "http_5xx", "label": "结算接口 5xx 告警",
@@ -25,4 +25,6 @@ class Evidence(BaseModel):
     source_id: str
     minute: int
     text: str
-    facts: dict[str, str | int | float]
+    facts: dict[str, str | int | float | bool]
+    observed_at: str | None = None
+    record_ids: list[str] = Field(default_factory=list)

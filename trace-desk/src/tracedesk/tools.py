@@ -13,16 +13,19 @@ class NoArguments(BaseModel):
     """服务和时间窗已由后端绑定。"""
 
 
-def bind_scoped_tools(registry: dict[str, BaseTool], case_id: CaseId) -> list[BaseTool]:
+def bind_scoped_tools(registry: dict[str, BaseTool], case_id: CaseId, owner: str) -> list[BaseTool]:
     def bind(remote: BaseTool) -> BaseTool:
         async def read() -> tuple[str, dict]:
             message = await remote.ainvoke({
                 "type": "tool_call", "id": uuid4().hex,
-                "name": remote.name, "args": {"case_id": case_id},
+                "name": remote.name, "args": {"case_id": case_id, "owner": owner},
             })
             if not isinstance(message, ToolMessage) or message.status != "success":
                 raise ValueError("MCP 未返回可用的结果")
-            evidence = Evidence.model_validate((message.artifact or {}).get("structured_content"))
+            payload = (message.artifact or {}).get("structured_content")
+            if isinstance(payload, dict) and "evidence" in payload and payload["evidence"] is None:
+                return "这一数据源在当前告警窗口没有可用记录。", {}
+            evidence = Evidence.model_validate(payload["evidence"])
             if evidence.case_id != case_id:
                 raise ValueError("MCP 返回了其他告警的证据")
             return evidence.model_dump_json(), evidence.model_dump(mode="json")

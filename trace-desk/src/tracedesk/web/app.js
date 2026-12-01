@@ -24,6 +24,7 @@ function list(id, items, render) {
 function setRunning(active) {
   state.running = active;
   el("new").disabled = active;
+  el("import-button").disabled = active;
   el("run").disabled = active || !state.selected;
   for (const button of el("cases").querySelectorAll("button")) button.disabled = active;
 }
@@ -46,6 +47,9 @@ function show(result) {
   state.result = result;
   el("result").hidden = false;
   el("question").value = result.question;
+  const exported = el("export-snapshot");
+  exported.hidden = result.source !== "snapshot";
+  exported.href = "/api/snapshots/" + encodeURIComponent(result.case_id);
   const diagnosis = result.diagnosis;
   el("verdict").textContent = diagnosis.title;
   el("verdict").parentElement.classList.toggle("caution", !diagnosis.supporting_sources.length);
@@ -57,8 +61,10 @@ function show(result) {
     const hour = String(Math.floor(item.minute / 60)).padStart(2, "0");
     const minute = String(item.minute % 60).padStart(2, "0");
     const detail = node("div", item.text);
-    detail.append(node("code", item.source_id));
-    row.append(node("time", hour + ":" + minute), detail);
+    detail.append(node("code", [item.source_id, ...(item.record_ids || [])].join(" · ")));
+    const time = node("time", item.observed_at ? item.observed_at.slice(11, 19) + " UTC" : hour + ":" + minute);
+    if (item.observed_at) time.dateTime = item.observed_at;
+    row.append(time, detail);
     return row;
   });
   list("workers", result.workers, (item) => node(
@@ -109,18 +115,50 @@ el("memory").addEventListener("submit", async (event) => {
 
 el("new").addEventListener("click", () => selectCase(state.selected));
 
+function addCase(id, item) {
+  if (el("cases").querySelector(`[data-case-id="${id}"]`)) return;
+  const button = node("button", item.label);
+  button.className = "case";
+  button.dataset.caseId = id;
+  button.append(node("small", item.service + (item.source === "snapshot" ? " · 导入证据" : " · 演示")));
+  button.addEventListener("click", () => selectCase(id));
+  el("cases").append(button);
+}
+
+el("import").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (state.running) return;
+  const file = el("snapshot-file").files[0];
+  if (!file) return;
+  if (file.size > 256 * 1024) {
+    el("import-status").textContent = "证据包大小上限为 256 KB。";
+    return;
+  }
+  setRunning(true);
+  try {
+    let snapshot;
+    try {
+      snapshot = JSON.parse(await file.text());
+    } catch {
+      throw new Error("文件不是有效的 JSON。");
+    }
+    const imported = await request("/api/snapshots", snapshot);
+    state.cases[imported.case_id] = imported.case;
+    addCase(imported.case_id, imported.case);
+    selectCase(imported.case_id);
+    el("import-status").textContent = "证据包已导入。";
+  } catch (error) {
+    el("import-status").textContent = error.message;
+  } finally {
+    setRunning(false);
+  }
+});
+
 async function init() {
   const data = await request("/api/cases");
   state.cases = data.cases;
   el("model").textContent = data.model;
-  for (const [id, item] of Object.entries(state.cases)) {
-    const button = node("button", item.label);
-    button.className = "case";
-    button.dataset.caseId = id;
-    button.append(node("small", item.service));
-    button.addEventListener("click", () => selectCase(id));
-    el("cases").append(button);
-  }
+  for (const [id, item] of Object.entries(state.cases)) addCase(id, item);
   const saved = JSON.parse(sessionStorage.getItem("tracedesk-investigation") || "null");
   if (saved && state.cases[saved.caseId]) {
     selectCase(saved.caseId, saved.thread);
