@@ -327,7 +327,8 @@ class QuestionPlan(SnapshotRecord):
 
         scope = self.explicit_source_scope
         target = DiscoveryPlan(scope["route"], scope["region"], tuple(scope["targets"]), (), 0, requested_editions=self.requested_editions)
-        return target.match_source(source.get("standard_code"), source.get("title")) == "TARGET"
+        return target.match_source(source.get("standard_code"), source.get("title"),
+                                   original_query=self.original_query) == "TARGET"
 
 
     def explicit_source_targets(self):
@@ -342,7 +343,8 @@ class QuestionPlan(SnapshotRecord):
 
         scope = self.explicit_source_scope
         one = DiscoveryPlan(scope["route"], scope["region"], (tuple(target),), (), 0, requested_editions=self.requested_editions)
-        return one.match_source(source.get("standard_code"), source.get("title")) == "TARGET"
+        return one.match_source(source.get("standard_code"), source.get("title"),
+                                original_query=self.original_query) == "TARGET"
 
 
 def _literal_reference_focus(query):

@@ -5,7 +5,13 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from archspec.official_discovery.editions import bind_editions, source_editions, without_editions
+from archspec.official_discovery.editions import (
+    bind_editions,
+    bound_edition_title,
+    edition_title_key,
+    source_editions,
+    without_editions,
+)
 from archspec.official_discovery.local_sources import TARGET
 from archspec.official_discovery.public_queries import (
     LOCAL_PLANNING_QUERY,
@@ -172,7 +178,7 @@ def _edition_spans(query):
 
 @dataclass(frozen=True)
 class DiscoveryPlan:
-    """内部只存不可变公共字段；每次对外序列化返回独立列表和字典。"""
+    """固定发现计划。完整题名键只在本机匹配，不进入公开检索词。"""
 
     route: str
     region: str | None
@@ -181,6 +187,7 @@ class DiscoveryPlan:
     omitted_query_count: int
     version: str = "DISCOVERY_PLAN_V1"
     requested_editions: tuple[tuple[str, str, str], ...] = ()
+    qualified_edition_title: str | None = None
 
     def public_dict(self):
         result = {
@@ -204,12 +211,25 @@ class DiscoveryPlan:
                      or (kind == "TITLE" or kind == "LOCAL_TOPIC" and value in PUBLIC_TITLES)
                      and _compact(value) in _compact(query))
 
-    def match_source(self, standard_code, title):
+    def match_source(self, standard_code, title, *, original_query=None):
         """主字段先核同书，再独立核年版；未知或多版本对应不猜。"""
         if not self.requested_editions:
             return self._match_source_identity(standard_code, title)
         code, name = without_editions(standard_code), without_editions(title)
         identity = self._match_source_identity(code, name)
+        if self.route == "MOHURD":
+            title_key = self.qualified_edition_title
+            if title_key is None and original_query:
+                title_key = bound_edition_title(
+                    requested_content(original_query), self.targets, self.requested_editions)
+            if title_key is not None:
+                # 完整地方题名匹配包含市名；同名异地、缺年版和错版都独立判定。
+                if edition_title_key(title) != title_key:
+                    return "ASSOCIATED" if identity == "TARGET" else identity
+                observed = source_editions(standard_code, title)
+                if len(observed) != 1:
+                    return "UNKNOWN"
+                return "TARGET" if observed == {self.requested_editions[0][2]} else "ASSOCIATED"
         if identity != "TARGET":
             return identity
         required = set()
@@ -630,6 +650,8 @@ def build_discovery_plan(query, topics=(), *, region=None, public_titles=()):
         queries = ((term, "原问明确年版的公共引用；不是版本证明"),) + tuple(
             row for row in queries if row[0] != value and row[0] != term)
     return replace(plan, requested_editions=editions, queries=queries[:3],
+                   qualified_edition_title=bound_edition_title(content, plan.targets, editions)
+                   if plan.route == "MOHURD" else None,
                    omitted_query_count=plan.omitted_query_count + max(0, len(queries) - 3))
 
 

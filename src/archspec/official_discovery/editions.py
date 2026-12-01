@@ -38,3 +38,25 @@ def without_editions(value):
     if not isinstance(value, str):
         return value
     return re.sub(r"[（(]\s*[）)]", "", EDITION.sub("", value)).strip()
+
+def edition_title_key(title):
+    """固定书目键保留城市和全名，只归一化年版表示与空格。"""
+    return re.sub(r"\s+", "", without_editions(title)) if isinstance(title, str) else ""
+
+
+def bound_edition_title(query, targets, editions):
+    """只接受书名号内明确绑定到唯一公共题名的完整地方书名。"""
+    if len(targets) != 1 or targets[0][0] != "TITLE" or len(editions) != 1:
+        return None
+    kind, target, year = editions[0]
+    if (kind, target) != tuple(targets[0]):
+        return None
+    titles = re.findall(r"《([^《》]{4,120})》", query)
+    if len(titles) != 1 or source_editions("", titles[0]) != {year}:
+        return None
+    title_key = edition_title_key(titles[0])
+    target_key = edition_title_key(target)
+    # 短题名本身和带其他后缀的文件都不能触发本地完整书名匹配。
+    if not target_key or title_key == target_key or not title_key.endswith(target_key):
+        return None
+    return title_key
