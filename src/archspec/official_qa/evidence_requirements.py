@@ -367,7 +367,7 @@ def explicit_source_requirements(plan, coverage, *, sources=None, contexts=None,
 
 def explicit_clause_requirements(plan, *, contexts=None, core_keys=None, results=(), clause_selection=None):
     """每个明确条号独立占位；定位不能代替同书同快照核心正文及账本证明。"""
-    if len(plan.explicit_clause_numbers) < 2:
+    if not plan.explicit_clause_numbers or len(plan.explicit_clause_numbers) == 1 and clause_selection is None:
         return ()
     bound = plan.bound_clause_numbers()
     omitted = set((clause_selection or {}).get("omitted", ()))

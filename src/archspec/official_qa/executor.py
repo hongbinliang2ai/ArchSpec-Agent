@@ -325,6 +325,16 @@ class OfficialQAExecutor:
         project_region = (packet["region"] if packet and self.plan.topic in {
             "SUNLIGHT_DURATION", "SUNLIGHT_SPACING"} else None)
         region = resolve_query_region(request.query, project_region=project_region)
+        if region == "地域待补充" and self.plan.topic == "SUNLIGHT_SPACING":
+            # 复用已有地点输入框；仅在原问没有明确城市时消费本次补充字段。
+            location = conditions.get("daylight_region")
+            if location:
+                region = resolve_query_region(f"{location}项目") or "地域待补充"
+            if region == "地域待补充":
+                result.update(status="NEEDS_CONDITIONS", summary="地方日照间距需要先核对项目所在地。请补充省市。",
+                              questions=[{"key": "daylight_region", "label": "项目在哪个省市？请填写城市名称。"}])
+                trace.append({"step": "CONDITIONS", "state": "WAITING", "message": "缺少项目所在地"})
+                return self._check_project(result, packet), None
         if self.plan.public_search_titles and request.source_ids is None:
             from archspec.official_discovery.plan import build_discovery_plan
             from archspec.official_discovery.source_hint_filter import active_public_title_hints
@@ -399,11 +409,14 @@ class OfficialQAExecutor:
         return None, (packet, conditions, source_ids, local_question, local_spacing, daylight_value)
 
     def _unverified_reading_candidates(self, searched, conditions):
-        """只保留本次前五里的两个固定正文入口，不证明问题对应关系。"""
+        """前五内保留有限的固定正文入口，不授予摘录或回答资格。"""
         if (self.plan.operation not in {"REFERENCE_LOOKUP", "MEASUREMENT_METHOD", "CALCULATION_RULES"}
                 or self.plan.explicit_clause_numbers):
             return set()
         ordinary = self.plan.topic == "UNKNOWN" and not self.parallel_parts
+        multiple = ordinary and (len(re.findall(r"[？?]", self.plan.original_query)) >= 2 or
+            bool(re.search(r"分别|两处|两件", self.plan.original_query)
+                 and re.search(r"以及|同时|另外|也要", self.plan.original_query)))
         from archspec.official_documents.reading_scope import (
             direct_statement_text,
             main_subject_match,
@@ -415,6 +428,7 @@ class OfficialQAExecutor:
         # 根据/依据中的输入文字沿共用角色视图遮蔽，不能单靠它打开阅读入口。
         # 后续仍核固定身份/许可，全部保留RELATED_CONTEXT且不触发选择或补查。
         terms = phrases(self.plan.search_query)
+        focused = set(searched.get("focused_reading_ids", ()))
         candidates = [hit for hit in searched["results"]
                       if self._source_allowed(hit)
                       and self.policy.matches_source_title(hit.get("title", ""), conditions)
@@ -426,13 +440,14 @@ class OfficialQAExecutor:
                            # 原有可核命名间距单元沿自己的严格正文路径，不降成关联。
                            and not (self.policy.local_spacing and re.match(
                                r"^[（(][一二三四五六七八九十百]+[）)]", hit["text"].strip())))
-                      and len(terms & phrases(direct_statement_text(hit["text"]))) >= 2]
+                      and (hit["id"] in focused
+                           or len(terms & phrases(direct_statement_text(hit["text"]))) >= 2)]
         preferred = set(searched.get("candidate_selection", {}).get("preferred_ids", ()))
         primary = [hit for hit in searched["results"] if self._source_allowed(hit)
                    and self.policy.is_body(hit["text"], hit.get("clause_number"))
                    and (hit["id"] in preferred or self.policy.relevant_text(
                        hit["text"], conditions, source_title=hit.get("title", "")))]
-        if primary:
+        if primary and not multiple:
             focus = self.plan.query_focus
             if not focus or not focus["subjects"]:
                 return set()  # 尚未取得对象线索时不把其他用途的相同属性加入混合阅读。
@@ -457,7 +472,7 @@ class OfficialQAExecutor:
             if key not in units:
                 chosen.add(hit["id"])
                 units.add(key)
-            if len(chosen) == 2:
+            if len(chosen) == (4 if multiple else 2):
                 break
         return chosen
 
@@ -528,6 +543,16 @@ class OfficialQAExecutor:
             result["retrieval"]["candidate_selection"] = selection
         if "clause_selection" in searched:
             result["retrieval"]["clause_selection"] = searched["clause_selection"]
+        elif (searched["method"] == "EXACT_CLAUSE" and not searched["results"]
+              and self.plan.explicit_clause_number and self.plan.bound_clause_numbers()
+              and any(row["state"] == "SEARCHED" for row in searched["coverage"])):
+            number = self.plan.explicit_clause_number
+            result["retrieval"]["clause_selection"] = {
+                "requested": [number], "queried": [number], "omitted": [],
+                "subqueries": 1, "located": [],
+            }
+        if searched.get("focused_reading_ids"):
+            result["retrieval"]["focused_reading_ids"] = searched["focused_reading_ids"]
         if region is not None:
             result["retrieval"].update(region=region, query=request.query,
                                         retrieval_query=retrieval_query)
@@ -1101,6 +1126,10 @@ class OfficialQAExecutor:
                     if result["coverage"] and all(row["state"] == "EXCLUDED_METADATA"
                                                   for row in result["coverage"]) else
                     "当前正文没有找到可用于回答的条款，请换问法或补充资料。")
+                missing = [row for row in self.bundle.requirements if row.requirement_id.startswith(
+                    "explicit-clause:") and row.state == "NOT_LOCATED"]
+                if len(missing) == 1:
+                    result["summary"] = f"本次可读的指定规范正文中未定位到 {missing[0].subject}。"
                 gaps.append("前五没有可核对的条款正文；这不是设计要求不存在的结论。")
                 result["gaps"] = list(dict.fromkeys(gaps))
             else:

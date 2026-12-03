@@ -323,7 +323,20 @@ def _parallel_requirements(query, question):
     # 保持一个完整问题，不能凭两处尺寸词就制造多个要求。
     if not re.search(r"、|以及|和|分别|各自", query):
         return []
-    pieces = re.split(r"、|以及|和|[，,]", query)
+    # “既要…，还要……”是强边界，属性内部的“坡度和高差”保持为同一要求。
+    concurrent = re.fullmatch(
+        r"(?P<object>[^，。！？；]{2,16}?)既(?:要|需|需要)(?P<left>[^，。！？；]+)[，,]"
+        r"\s*(?:也|还)(?:要|需|需要)(?P<right>[^，。！？；]+)[。！？?]*(?:请|帮我)?"
+        r"(?:分别|各自)?(?:给出?出处|定位[^。！？]{0,15}出处)?[。！？?]*", query)
+    if concurrent:
+        shared = concurrent["object"]
+        pieces = [f"{shared}的{concurrent['left']}", concurrent["right"]]
+        pieces = [re.sub(r"^(?:核对|查找|查阅|查询|查)", "", piece) if i else
+                  re.sub(r"(?<=的)(?:核对|查找|查阅|查询|查)", "", piece, count=1)
+                  for i, piece in enumerate(pieces)]
+        pieces[1] = re.sub(r"(?:请|帮我)?(?:分别|各自).*$", "", pieces[1]).strip()
+    else:
+        pieces = re.split(r"、|以及|和|[，,]", query)
     if not 2 <= len(pieces) <= 4:
         return []
     subject, marker, first = pieces[0].partition("的")

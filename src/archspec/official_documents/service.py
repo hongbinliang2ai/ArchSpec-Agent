@@ -785,6 +785,7 @@ class OfficialDocumentService:
                     reading_priority_titles=()):
         """只读已准备完整正文；下载、OCR、公告发现和正式依据池均不在这里调用。"""
         from archspec.official_documents import local_semantic
+        from archspec.official_documents.retrieval_focus import focused_candidates
         from archspec.official_documents.search import search_snapshots
 
         query = query.strip()
@@ -923,9 +924,14 @@ class OfficialDocumentService:
             for part in lookup_plan.parallel_parts:
                 candidates = search_snapshots(snapshots, part["retrieval_query"], top_k,
                     ranking_version=ranking_version, index_dir=self.cache_dir / "retrieval-index")["results"]
+                focused = (focused_candidates(snapshots, part["retrieval_query"],
+                           ranking_version=ranking_version, index_dir=self.cache_dir / "retrieval-index")
+                           if retrieval_mode == "AUTO" else [])
                 raw_groups.append(candidates)
-                groups.append([hit for hit in candidates if _part_matches(part, re.sub(r"\s+", "", hit["text"]),
-                    hit.get("title", ""), use, hit.get("clause_number"))])
+                groups.append([*focused, *(hit for hit in candidates
+                    if _part_matches(part, re.sub(r"\s+", "", hit["text"]), hit.get("title", ""),
+                                     use, hit.get("clause_number"))
+                    and hit["id"] not in {row["id"] for row in focused})])
             merged, seen = [], set()
             for index in range(top_k):
                 for group in groups:
@@ -950,6 +956,21 @@ class OfficialDocumentService:
                 # 向量按原问理解，避免关键词规划后的概念词丢失口语表达。
                 semantic_query = lookup_plan.question_plan.search_query if lookup_plan else query
                 hits = local_semantic.fuse(snapshots, semantic_query, hits, top_k, cache_dir=self.cache_dir)
+            if retrieval_mode == "AUTO" and hits["method"] != "EXACT_CLAUSE" and snapshots:
+                # 目标短语只在本轮已核快照内补候选，不放宽地域、选书或答复许可。
+                focused = focused_candidates(snapshots, query, ranking_version=ranking_version,
+                                             index_dir=self.cache_dir / "retrieval-index")
+                if focused:
+                    preferred = set(hits.get("candidate_selection", {}).get("preferred_ids", ()))
+                    ordered = [row for row in hits["results"] if row["id"] in preferred]
+                    ordered.extend(focused)
+                    ordered.extend(hits["results"])
+                    unique = {}
+                    for row in ordered:
+                        unique.setdefault(row["id"], row)
+                    hits.update(results=list(unique.values())[:top_k],
+                                focused_reading_ids=[row["id"] for row in focused if row["id"] in
+                                                     list(unique)[:top_k]])
         # 只有真实命中需要完整原页识别详情；排名语料和chunks不裁剪。
         from archspec.official_documents.read_views import IndexedSnapshot
         needed={(row['source_id'],row['snapshot_id']) for row in hits['results']}
